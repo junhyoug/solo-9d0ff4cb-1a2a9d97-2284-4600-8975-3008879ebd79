@@ -15,6 +15,12 @@ import threading
 import numpy as np
 
 from .classifier import CLASS_NAMES, N_FEATURES, DefectClassifier
+from .receipt import (
+    ReceiptError,
+    build_receipt,
+    canonicalize_vector,
+    recompute_with_receipt,
+)
 from .stats import (
     BatchStats,
     batches_fingerprint,
@@ -115,14 +121,33 @@ class Store:
                 "stats": self.classifier.stats_json(),
             }
 
-    def infer(self, vector) -> dict:
+    def infer(self, vector) -> tuple[dict, dict]:
+        """正式推理，返回 (推理结果, 回执)。
+
+        - 不保存原始特征：vector 只在本调用栈内使用，结束即释放；
+        - 锁内只对现用统计量做快照，分类与回执生成在锁外完成，
+          避免长计算阻塞并发推理与发布。
+        """
+        values = canonicalize_vector(vector)
         with self._lock:
-            result = self.classifier.classify(
-                vector, self.classifier.active_mean, self.classifier.active_var
-            )
-            result["revision"] = self.active_revision
-            result["source"] = self.active_source
-            return result
+            revision = self.active_revision
+            source = self.active_source
+            mean = np.array(self.classifier.active_mean, dtype=float)
+            var = np.array(self.classifier.active_var, dtype=float)
+        result = self.classifier.classify(values, mean, var)
+        result["revision"] = revision
+        result["source"] = source
+        # 回执内嵌完整统计量快照与输入哈希，不含任何原始输入值。
+        receipt = build_receipt(values, result, mean, var, revision, source)
+        return result, receipt
+
+    def recompute(self, receipt, vector) -> dict:
+        """按回执复算（只读、无锁、不触碰现用统计量）。
+
+        不获取任何写状态的锁：现用推理路径不会被复算阻塞；
+        输入与回执均不落盘、不入内存状态。
+        """
+        return recompute_with_receipt(self.classifier, receipt, vector)
 
     def snapshot(self) -> dict:
         with self._lock:

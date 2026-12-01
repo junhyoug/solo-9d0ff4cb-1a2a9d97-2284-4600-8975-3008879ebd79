@@ -14,6 +14,8 @@ from .stats import VAR_EPS
 CLASS_NAMES = ("intact", "scratch", "dent", "discoloration")
 N_FEATURES = 4
 _SEED = 20261130
+# 分类规则标识；规则/种子/质心语义发生变化时应随之变化，并记入回执。
+CLASSIFIER_ALG = "nearest-centroid-zscore-v1"
 
 
 def _seed_training_data() -> dict[str, np.ndarray]:

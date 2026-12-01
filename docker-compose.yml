@@ -4,6 +4,9 @@ services:
     image: defect-calibrator:latest
     ports:
       - "8000:8000"
+    environment:
+      # 回执 HMAC 密钥：不注入时使用代码内演示默认值；生产应通过宿主机环境注入。
+      RECEIPT_SIGNING_SECRET: ${RECEIPT_SIGNING_SECRET:-}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/state').status==200 else 1)"]

@@ -91,11 +91,35 @@
   </section>
 
   <section class="card">
-    <h2>5. 推理（使用当前现用统计量）</h2>
+    <h2>5. 正式推理（使用当前现用统计量）</h2>
     <label>待推理向量 vector（长度 {{ n_features }}）</label>
     <input id="infer_vector" placeholder="[1.2, 0.1, -0.4, 2.0]">
-    <button class="secondary" onclick="infer()">推理</button>
+    <div class="row">
+      <button class="secondary" onclick="infer()">推理</button>
+      <button id="download_btn" disabled onclick="downloadReceipt()">下载回执</button>
+    </div>
+    <p class="muted">回执只含输入哈希与当时统计量/结果的 HMAC 绑定，不含任何原始特征值；服务端同样不留存输入。</p>
     <pre id="infer_out">尚无推理结果</pre>
+  </section>
+
+  <section class="card full">
+    <h2>6. 漏检投诉复算（上传回执 + 回填现场保存的特征）</h2>
+    <div class="row" style="align-items:flex-start;">
+      <div style="flex:1;">
+        <label>回执文件（第 5 步下载的 .json）</label>
+        <input type="file" id="receipt_file" accept=".json,application/json" style="padding:6px;">
+      </div>
+      <div style="flex:1;">
+        <label>现场保存的特征 vector（1 与 1.0 等等值写法均接受）</label>
+        <input id="recompute_vector" placeholder="[1.2, 0.1, -0.4, 2.0]">
+      </div>
+    </div>
+    <div class="row">
+      <button onclick="recompute()">按回执复算并对照</button>
+      <span id="recompute_pill"></span>
+    </div>
+    <p class="muted">复算只使用回执内嵌的统计量快照；换版或重启后即使版本号被复用，也不会按当前现用统计量计算。回执被改动或输入哈希不符将拒绝复算。</p>
+    <pre id="recompute_out">尚无复算结果</pre>
   </section>
 </main>
 
@@ -152,6 +176,7 @@ async function publish() {
   }
   if (data.state) render(data.state);
 }
+let lastReceipt = null;
 async function infer() {
   let vector;
   try { vector = JSON.parse(document.getElementById("infer_vector").value); }
@@ -160,8 +185,51 @@ async function infer() {
     method:"POST", headers:{"Content-Type":"application/json"},
     body: JSON.stringify({ vector })
   });
-  document.getElementById("infer_out").textContent =
-    data.ok ? JSON.stringify(data.inference, null, 2) : ("失败：" + data.error);
+  if (!data.ok) {
+    document.getElementById("infer_out").textContent = "失败：" + data.error;
+    return;
+  }
+  lastReceipt = data.receipt;
+  document.getElementById("download_btn").disabled = false;
+  document.getElementById("infer_out").textContent = JSON.stringify(data.inference, null, 2);
+}
+function downloadReceipt() {
+  if (!lastReceipt) return;
+  const blob = new Blob([JSON.stringify(lastReceipt, null, 2)],
+                        {type: "application/json"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "inference-receipt-" + lastReceipt.receipt_id + ".json";
+  document.body.appendChild(a); a.click(); a.remove();
+  URL.revokeObjectURL(url);
+}
+async function recompute() {
+  const fileEl = document.getElementById("receipt_file");
+  const pill = document.getElementById("recompute_pill");
+  const out = document.getElementById("recompute_out");
+  pill.innerHTML = "";
+  if (!fileEl.files.length) { alert("请先选择回执文件"); return; }
+  let receipt;
+  try { receipt = JSON.parse(await fileEl.files[0].text()); }
+  catch (e) { out.textContent = "回执文件不是合法 JSON：" + e.message; return; }
+  let vector;
+  try { vector = JSON.parse(document.getElementById("recompute_vector").value); }
+  catch (e) { alert("vector 不是合法 JSON：" + e.message); return; }
+  const { resp, data } = await call("/api/recompute", {
+    method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({ receipt, vector })
+  });
+  if (!data.ok) {
+    out.textContent = "复算被拒绝（HTTP " + resp.status + "）：" + data.error;
+    pill.innerHTML = '<span class="pill bad">拒绝复算</span>';
+    return;
+  }
+  const r = data.recompute;
+  pill.innerHTML = r.consistent
+    ? '<span class="pill ok">原结果与复算一致</span>'
+    : '<span class="pill bad">原结果与复算不一致</span>';
+  out.textContent = JSON.stringify(r, null, 2);
 }
 async function refresh() {
   const { data } = await call("/api/state");

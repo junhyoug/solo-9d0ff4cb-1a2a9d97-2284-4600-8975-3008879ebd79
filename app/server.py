@@ -6,6 +6,7 @@ import numpy as np
 from flask import Flask, jsonify, render_template, request
 
 from .classifier import N_FEATURES
+from .receipt import ReceiptError, canonicalize_vector
 from .store import Store
 
 
@@ -16,6 +17,15 @@ def create_app() -> Flask:
 
     def error(message: str, status: int = 400):
         return jsonify({"ok": False, "error": message}), status
+
+    def parse_vector(payload):
+        """解析向量；等值写法（1/1.0/1e0）等价，非法值返回 (None, 错误响应)。"""
+        vector = payload.get("vector")
+        try:
+            arr = np.asarray(canonicalize_vector(vector), dtype=float)
+        except ReceiptError as exc:
+            return None, error(str(exc))
+        return arr, None
 
     @app.get("/")
     def index():
@@ -78,13 +88,9 @@ def create_app() -> Flask:
     @app.post("/api/trial")
     def run_trial():
         payload = request.get_json(silent=True) or {}
-        vector = payload.get("vector")
-        try:
-            arr = np.asarray(vector, dtype=float)
-        except (TypeError, ValueError):
-            return error("vector 中存在非数值项")
-        if arr.shape != (N_FEATURES,):
-            return error(f"vector 必须是长度 {N_FEATURES} 的数组")
+        arr, bad = parse_vector(payload)
+        if bad is not None:
+            return bad
         try:
             result = store.run_trial(arr)
         except ValueError as exc:
@@ -110,18 +116,33 @@ def create_app() -> Flask:
     @app.post("/api/infer")
     def infer():
         payload = request.get_json(silent=True) or {}
-        vector = payload.get("vector")
+        arr, bad = parse_vector(payload)
+        if bad is not None:
+            return bad
         try:
-            arr = np.asarray(vector, dtype=float)
-        except (TypeError, ValueError):
-            return error("vector 中存在非数值项")
-        if arr.shape != (N_FEATURES,):
-            return error(f"vector 必须是长度 {N_FEATURES} 的数组")
-        try:
-            result = store.infer(arr)
+            result, receipt = store.infer(arr)
         except ValueError as exc:
             return error(str(exc))
-        return jsonify({"ok": True, "inference": result})
+        # 服务端不保存输入与回执；回执随响应交给下载方自行保管。
+        return jsonify({"ok": True, "inference": result, "receipt": receipt})
+
+    @app.post("/api/recompute")
+    def recompute():
+        """值班员上传回执 + 现场保存的特征，按回执内嵌统计量复算并对照。"""
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return error("请求体必须是包含 receipt 与 vector 的 JSON 对象")
+        receipt = payload.get("receipt")
+        if receipt is None:
+            return error("缺少 receipt（正式推理时下载的回执 JSON）")
+        try:
+            result = store.recompute(receipt, payload.get("vector"))
+        except ReceiptError as exc:
+            # 回执被改动或输入不符：拒绝复算，422 表示语义校验未通过。
+            return error(str(exc), 422)
+        except ValueError as exc:
+            return error(str(exc))
+        return jsonify({"ok": True, "recompute": result})
 
     return app
 
